@@ -1,0 +1,552 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Project banao
+        run: |
+          mkdir -p vb/app/src/main/java/com/volumeball vb/app/src/main/res/xml vb/app/src/main/res/values
+          cd vb
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "VolumeBall"
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.volumeball'
+              compileSdk 35
+              defaultConfig { applicationId 'com.volumeball'; minSdk 28; targetSdk 34; versionCode 3; versionName '3.0' }
+          }
+          EOF
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="desc">Floating ball dikhata hai aur screen lock karta hai. Screen ka content nahi padhta.</string>
+          </resources>
+          EOF
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="false"
+              android:description="@string/desc"/>
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <queries>
+              <package android:name="com.facebook.katana"/>
+              <package android:name="com.facebook.lite"/>
+              <package android:name="com.instagram.android"/>
+              <package android:name="com.instagram.lite"/>
+            </queries>
+            <application android:label="Volume Ball" android:hardwareAccelerated="true"
+                android:icon="@android:drawable/ic_lock_silent_mode_off">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <activity android:name=".VolumeActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+                  android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"/>
+              <service android:name=".BallService" android:exported="true"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          J=app/src/main/java/com/volumeball
+          cat > $J/MainActivity.java <<'EOF'
+          package com.volumeball;
+          import android.app.Activity;
+          import android.content.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              LinearLayout box;
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(64, 64, 64, 64);
+                  box.setBackgroundColor(0xff0b1220);
+                  TextView t = new TextView(this);
+                  t.setText("Volume Ball v3");
+                  t.setTextSize(32);
+                  t.setTextColor(0xff22d3ee);
+                  t.setGravity(Gravity.CENTER);
+                  box.addView(t);
+                  add("Accessibility ON karein", new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                  add("App info (Restricted setting ke liye)",
+                      new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.volumeball")));
+                  setContentView(box);
+              }
+              void add(String text, Intent i) {
+                  Button x = new Button(this);
+                  x.setText(text);
+                  x.setAllCaps(false);
+                  x.setTextColor(0xffffffff);
+                  GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                      new int[]{0xff0e7490, 0xff2563eb});
+                  d.setCornerRadius(80);
+                  x.setBackground(d);
+                  x.setOnClickListener(v -> startActivity(i));
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                  p.topMargin = 40;
+                  box.addView(x, p);
+              }
+          }
+          EOF
+          cat > $J/VolumeActivity.java <<'EOF'
+          package com.volumeball;
+          import android.app.Activity;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.media.AudioManager;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+
+          public class VolumeActivity extends Activity {
+              static VolumeActivity current;
+              static boolean wanted;
+              AudioManager audio;
+              int stream = AudioManager.STREAM_MUSIC;
+              View bar;
+              TextView percent;
+              Handler h = new Handler(Looper.getMainLooper());
+              Runnable hide = this::finish;
+
+              int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (!wanted) { finish(); return; }
+                  current = this;
+                  audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+                  if (audio.getMode() != AudioManager.MODE_NORMAL) stream = AudioManager.STREAM_VOICE_CALL;
+                  FrameLayout root = new FrameLayout(this);
+                  root.setOnClickListener(v -> finish());
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setClickable(true);
+                  l.setPadding(dp(7), dp(8), dp(7), dp(8));
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(0xf2111a2e);
+                  g.setCornerRadius(dp(26));
+                  g.setStroke(dp(1), 0x40ffffff);
+                  l.setBackground(g);
+                  percent = text("");
+                  l.addView(percent, dp(48), dp(22));
+                  button(l, "+", () -> set(audio.getStreamVolume(stream) + 1));
+                  bar = new View(this) {
+                      Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                      protected void onDraw(Canvas c) {
+                          float w = getWidth(), ht = getHeight();
+                          Path clip = new Path();
+                          clip.addRoundRect(0, 0, w, ht, w / 2, w / 2, Path.Direction.CW);
+                          c.clipPath(clip);
+                          c.drawColor(0x55000000);
+                          p.setColor(0xff22d3ee);
+                          c.drawRect(0, ht * (1 - level()), w, ht, p);
+                      }
+                      public boolean onTouchEvent(MotionEvent e) {
+                          set(Math.round((1 - e.getY() / getHeight()) * audio.getStreamMaxVolume(stream)));
+                          return true;
+                      }
+                  };
+                  l.addView(bar, dp(48), dp(130));
+                  button(l, "−", () -> set(audio.getStreamVolume(stream) - 1));
+                  TextView[] mode = new TextView[1];
+                  mode[0] = button(l, "🎵", () -> {
+                      stream = stream == AudioManager.STREAM_RING ? AudioManager.STREAM_MUSIC : AudioManager.STREAM_RING;
+                      mode[0].setText(stream == AudioManager.STREAM_RING ? "🔔" : "🎵");
+                      refresh();
+                  });
+                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2);
+                  int x = getIntent().getIntExtra("x", 0), y = getIntent().getIntExtra("y", 0);
+                  int sw = getResources().getDisplayMetrics().widthPixels;
+                  int sh = getResources().getDisplayMetrics().heightPixels;
+                  p.leftMargin = x > sw / 2 ? x - dp(70) : x + dp(64);
+                  p.topMargin = Math.max(0, Math.min(sh - dp(360), y - dp(130)));
+                  root.addView(l, p);
+                  setContentView(root);
+                  refresh();
+              }
+
+              public boolean dispatchTouchEvent(MotionEvent e) {
+                  h.removeCallbacks(hide);
+                  h.postDelayed(hide, 4000);
+                  return super.dispatchTouchEvent(e);
+              }
+
+              float level() { return audio.getStreamVolume(stream) / (float) audio.getStreamMaxVolume(stream); }
+
+              void set(int v) {
+                  try {
+                      audio.setStreamVolume(stream, Math.max(stream == AudioManager.STREAM_RING ? 1 : 0,
+                          Math.min(audio.getStreamMaxVolume(stream), v)), 0);
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Volume nahi badla", Toast.LENGTH_SHORT).show();
+                  }
+                  refresh();
+              }
+
+              void refresh() {
+                  percent.setText(Math.round(level() * 100) + "%");
+                  bar.invalidate();
+              }
+
+              TextView text(String s) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(15);
+                  t.setGravity(Gravity.CENTER);
+                  return t;
+              }
+
+              TextView button(LinearLayout l, String s, Runnable r) {
+                  TextView t = text(s);
+                  t.setOnClickListener(v -> r.run());
+                  l.addView(t, dp(48), dp(44));
+                  return t;
+              }
+
+              protected void onResume() {
+                  super.onResume();
+                  h.postDelayed(hide, 4000);
+              }
+
+              protected void onDestroy() {
+                  h.removeCallbacks(hide);
+                  if (current == this) current = null;
+                  super.onDestroy();
+              }
+          }
+          EOF
+          cat > $J/BallService.java <<'EOF'
+          package com.volumeball;
+          import android.accessibilityservice.AccessibilityService;
+          import android.animation.*;
+          import android.content.*;
+          import android.content.res.Configuration;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.hardware.camera2.*;
+          import android.media.AudioManager;
+          import android.net.Uri;
+          import android.os.*;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.animation.*;
+          import android.widget.*;
+
+          public class BallService extends AccessibilityService {
+              static final int CYAN = 0xff22d3ee;
+              WindowManager wm;
+              AudioManager audio;
+              CameraManager cameras;
+              Handler h = new Handler(Looper.getMainLooper());
+              FrameLayout ball;
+              View popup;
+              WindowManager.LayoutParams bp;
+              boolean torch;
+              String cam;
+              long lastTap;
+              ValueAnimator snap;
+              Runnable hide = this::close;
+
+              CameraManager.TorchCallback torchState = new CameraManager.TorchCallback() {
+                  public void onTorchModeChanged(String id, boolean on) {
+                      try {
+                          Boolean flash = cameras.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                          if (cam == null && flash != null && flash) cam = id;
+                      } catch (Exception e) { return; }
+                      if (id.equals(cam)) torch = on;
+                  }
+              };
+
+              public void onAccessibilityEvent(AccessibilityEvent e) {}
+              public void onInterrupt() {}
+
+              int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+              int sw() { return getResources().getDisplayMetrics().widthPixels; }
+              int sh() { return getResources().getDisplayMetrics().heightPixels; }
+
+              protected void onServiceConnected() {
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+                  cameras = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  cameras.registerTorchCallback(torchState, h);
+                  if (ball == null) addBall();
+              }
+
+              WindowManager.LayoutParams params(int w, int ht) {
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, ht,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                          | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  return p;
+              }
+
+              // Drawn once; the GPU then rotates it, so there is no per-frame redraw.
+              View layer(final boolean core) {
+                  return new View(this) {
+                      protected void onDraw(Canvas c) {
+                          float s = getWidth(), m = s / 2;
+                          Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                          if (core) {
+                              p.setShader(new RadialGradient(m, m, m,
+                                  new int[]{0x8822d3ee, 0x0022d3ee}, new float[]{.55f, 1f}, Shader.TileMode.CLAMP));
+                              c.drawCircle(m, m, m, p);
+                              p.setShader(new RadialGradient(m * .85f, m * .85f, s * .4f,
+                                  new int[]{Color.WHITE, CYAN, 0xff1e3a8a}, new float[]{0f, .45f, 1f}, Shader.TileMode.CLAMP));
+                              c.drawCircle(m, m, s * .3f, p);
+                              return;
+                          }
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setStrokeWidth(s * .045f);
+                          p.setStrokeCap(Paint.Cap.ROUND);
+                          p.setShader(new SweepGradient(m, m, new int[]{CYAN, 0xff818cf8, Color.WHITE, CYAN}, null));
+                          RectF r = new RectF(s * .08f, s * .08f, s * .92f, s * .92f);
+                          for (int k = 0; k < 3; k++) c.drawArc(r, k * 120, 75, false, p);
+                      }
+                  };
+              }
+
+              void addBall() {
+                  ball = new FrameLayout(this);
+                  ball.addView(layer(true), -1, -1);
+                  View rings = layer(false);
+                  ball.addView(rings, -1, -1);
+                  ObjectAnimator spin = ObjectAnimator.ofFloat(rings, View.ROTATION, 0, 360);
+                  spin.setDuration(4000);
+                  spin.setRepeatCount(ValueAnimator.INFINITE);
+                  spin.setInterpolator(new LinearInterpolator());
+                  spin.start();
+                  bp = params(dp(56), dp(56));
+                  bp.x = dp(6);
+                  bp.y = dp(300);
+                  ball.setOnTouchListener(new View.OnTouchListener() {
+                      float sx, sy;
+                      int ox, oy;
+                      boolean moved;
+                      public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getActionMasked()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  if (snap != null) snap.cancel();
+                                  sx = e.getRawX(); sy = e.getRawY(); ox = bp.x; oy = bp.y; moved = false;
+                                  v.animate().scaleX(.85f).scaleY(.85f).setDuration(80);
+                                  break;
+                              case MotionEvent.ACTION_MOVE:
+                                  float dx = e.getRawX() - sx, dy = e.getRawY() - sy;
+                                  if (!moved && Math.hypot(dx, dy) > dp(8)) { moved = true; close(); }
+                                  if (moved) {
+                                      bp.x = ox + (int) dx; bp.y = oy + (int) dy;
+                                      wm.updateViewLayout(ball, bp);
+                                  }
+                                  break;
+                              case MotionEvent.ACTION_UP:
+                              case MotionEvent.ACTION_CANCEL:
+                                  v.animate().scaleX(1).scaleY(1).setDuration(250).setInterpolator(new OvershootInterpolator(3));
+                                  if (moved) snapToEdge();
+                                  else if (e.getActionMasked() == MotionEvent.ACTION_UP) tap();
+                                  break;
+                          }
+                          return true;
+                      }
+                  });
+                  wm.addView(ball, bp);
+              }
+
+              // First tap acts at once; a quick second tap swaps to the menu.
+              void tap() {
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastTap < 280) { lastTap = 0; showMenu(); return; }
+                  lastTap = now;
+                  if (popup != null || VolumeActivity.current != null) close(); else showVolume();
+              }
+
+              void snapToEdge() {
+                  int end = bp.x + dp(28) > sw() / 2 ? sw() - dp(62) : dp(6);
+                  bp.y = Math.max(0, Math.min(sh() - dp(80), bp.y));
+                  snap = ValueAnimator.ofInt(bp.x, end);
+                  snap.addUpdateListener(a -> {
+                      bp.x = (int) a.getAnimatedValue();
+                      wm.updateViewLayout(ball, bp);
+                  });
+                  snap.setDuration(300);
+                  snap.setInterpolator(new DecelerateInterpolator(2));
+                  snap.start();
+              }
+
+              public void onConfigurationChanged(Configuration c) {
+                  super.onConfigurationChanged(c);
+                  if (ball != null) { close(); snapToEdge(); }
+              }
+
+              GradientDrawable glass(int top, int bottom, int radius) {
+                  GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, bottom});
+                  d.setCornerRadius(dp(radius));
+                  d.setStroke(dp(1), 0x40ffffff);
+                  return d;
+              }
+
+              LinearLayout panel() {
+                  LinearLayout l = new LinearLayout(this) {
+                      public boolean dispatchTouchEvent(MotionEvent e) {
+                          keep();
+                          return super.dispatchTouchEvent(e);
+                      }
+                  };
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setGravity(Gravity.CENTER_HORIZONTAL);
+                  l.setBackground(glass(0xf21e293b, 0xf20b1220, 26));
+                  l.setPadding(dp(7), dp(8), dp(7), dp(8));
+                  return l;
+              }
+
+              TextView text(String s) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(14);
+                  t.setGravity(Gravity.CENTER);
+                  return t;
+              }
+
+              TextView button(LinearLayout l, String s, int w, Runnable r) {
+                  TextView t = text(s);
+                  t.setBackground(glass(0x33ffffff, 0x14ffffff, 20));
+                  t.setOnClickListener(v -> {
+                      v.setScaleX(.9f); v.setScaleY(.9f);
+                      v.animate().scaleX(1).scaleY(1).setDuration(180);
+                      r.run();
+                  });
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(w), dp(40));
+                  p.setMargins(0, dp(3), 0, dp(3));
+                  l.addView(t, p);
+                  return t;
+              }
+
+              void show(View v) {
+                  close();
+                  v.measure(0, 0);
+                  int w = v.getMeasuredWidth(), ht = v.getMeasuredHeight();
+                  WindowManager.LayoutParams p = params(w, ht);
+                  boolean right = bp.x > sw() / 2;
+                  p.x = right ? bp.x - w - dp(8) : bp.x + dp(64);
+                  p.y = Math.max(0, Math.min(sh() - ht - dp(40), bp.y + dp(28) - ht / 2));
+                  popup = v;
+                  wm.addView(v, p);
+                  v.setAlpha(0);
+                  v.setTranslationX(right ? dp(16) : -dp(16));
+                  v.animate().alpha(1).translationX(0).setDuration(160).setInterpolator(new DecelerateInterpolator());
+                  keep();
+              }
+
+              void keep() {
+                  h.removeCallbacks(hide);
+                  h.postDelayed(hide, 4000);
+              }
+
+              void close() {
+                  h.removeCallbacks(hide);
+                  VolumeActivity.wanted = false;
+                  if (VolumeActivity.current != null) VolumeActivity.current.finish();
+                  VolumeActivity.current = null;
+                  if (popup != null) wm.removeView(popup);
+                  popup = null;
+              }
+
+              void showVolume() {
+                  close();
+                  VolumeActivity.wanted = true;
+                  startActivity(new Intent(this, VolumeActivity.class)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                      .putExtra("x", bp.x).putExtra("y", bp.y));
+              }
+
+              void brightness(float v) {
+                  bp.screenBrightness = v;
+                  wm.updateViewLayout(ball, bp);
+              }
+
+              void showMenu() {
+                  LinearLayout l = panel();
+                  TextView[] f = new TextView[1];
+                  f[0] = button(l, torch ? "🔦 Flash on" : "🔦 Flash off", 156, () -> {
+                      try {
+                          boolean on = !torch;
+                          cameras.setTorchMode(cam, on);
+                          f[0].setText(on ? "🔦 Flash on" : "🔦 Flash off");
+                      } catch (Exception e) { toast("Flash nahi chala"); }
+                  });
+                  button(l, "🔒 Screen lock", 156, () -> { close(); performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); });
+                  button(l, "👥 Facebook", 156, () ->
+                      launch("https://facebook.com", "com.facebook.katana", "com.facebook.lite"));
+                  button(l, "📷 Instagram", 156, () ->
+                      launch("https://instagram.com", "com.instagram.android", "com.instagram.lite"));
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(100);
+                  s.setProgress(bp.screenBrightness < 0 ? 50 : Math.round(bp.screenBrightness * 100));
+                  button(l, "☀️ Brightness auto", 156, () -> brightness(-1));
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar b, int v, boolean user) {
+                          if (user) { keep(); brightness(Math.max(2, v) / 100f); }
+                      }
+                      public void onStartTrackingTouch(SeekBar b) {}
+                      public void onStopTrackingTouch(SeekBar b) {}
+                  });
+                  l.addView(s, dp(156), dp(36));
+                  show(l);
+              }
+
+              void launch(String url, String... apps) {
+                  close();
+                  Intent i = null;
+                  for (String a : apps)
+                      if (i == null) i = getPackageManager().getLaunchIntentForPackage(a);
+                  if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                  startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+              }
+
+              void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+              public boolean onUnbind(Intent i) {
+                  close();
+                  if (ball != null) wm.removeView(ball);
+                  ball = null;
+                  cameras.unregisterTorchCallback(torchState);
+                  return false;
+              }
+          }
+          EOF
+      - name: APK build
+        run: gradle -p vb assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VolumeBall-APK
+          path: vb/app/build/outputs/apk/debug/app-debug.apk
